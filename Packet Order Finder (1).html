@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Packet Order Finder</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--tx:#1b1f24;--mut:#5d6672;--bd:#d9dde3;--ac:#1a56db;--ok:#157f3b;--okb:#e3f5ea;--wa:#9a5b00;--wab:#fff1d6;--er:#b42318;--erb:#fde8e6;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#14171b;--card:#1d2127;--tx:#e8eaed;--mut:#9aa3ad;--bd:#343a42;--ac:#6ea0ff;--ok:#5fd98a;--okb:#143322;--wa:#ffc266;--wab:#3a2a0c;--er:#ff8a80;--erb:#3d1a17;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#14171b;--card:#1d2127;--tx:#e8eaed;--mut:#9aa3ad;--bd:#343a42;--ac:#6ea0ff;--ok:#5fd98a;--okb:#143322;--wa:#ffc266;--wab:#3a2a0c;--er:#ff8a80;--erb:#3d1a17;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+main{max-width:980px;margin:0 auto;padding:16px}h1{font-size:20px;margin:0 0 12px}h2{font-size:16px;margin:0 0 8px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:14px;margin-bottom:14px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+input,select,button{font:inherit;padding:9px 12px;border:1px solid var(--bd);border-radius:8px;background:var(--card);color:var(--tx)}
+input[type=text]{flex:1;min-width:180px;font-size:17px}
+button{cursor:pointer}button.p{background:var(--ac);border-color:var(--ac);color:#fff;font-weight:600}button.s{padding:3px 9px}
+.mut{color:var(--mut);font-size:13px}.tag{display:inline-block;padding:2px 9px;border-radius:99px;font-size:12px;font-weight:700}
+.ok{background:var(--okb);color:var(--ok)}.wa{background:var(--wab);color:var(--wa)}.er{background:var(--erb);color:var(--er)}
+.sc{overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--bd);white-space:nowrap}
+.res{border:1px solid var(--bd);border-radius:8px;padding:10px;margin-bottom:10px}.res.c{border-color:var(--ok);border-width:2px}
+.oid{font-size:17px;font-weight:700}
+</style></head><body><main>
+<h1>Packet Order Finder</h1>
+
+<div class="card"><h2>1. Upload order pendency file</h2>
+<div class="row"><input type="file" id="f" accept=".xlsx,.xls,.csv"><span class="mut" id="fi">No file loaded</span></div>
+<div class="row" id="map" style="display:none;margin-top:10px">
+<label>Order No <select id="cO"></select></label><label>IT69 / SKU <select id="cS"></select></label>
+<label>Qty <select id="cQ"></select></label><button id="ap" class="p">Apply columns</button></div>
+<div class="mut" id="mi" style="margin-top:6px"></div></div>
+
+<div class="card"><h2>2. Scan IT69 barcodes from the packet</h2>
+<div class="row"><input type="text" id="sc" placeholder="Scan IT69 here and press Enter" autocomplete="off" autofocus>
+<button id="add">Add</button><button id="find" class="p">Find Orders</button><button id="clr">Clear</button></div>
+<div class="mut" style="margin:6px 0">Each scan adds 1 unit. Scanning the same IT69 again increases its qty. Full 29-digit or first 15-digit codes both match (compared on the first 15 characters).</div>
+<div class="sc"><table id="st"></table></div></div>
+
+<div id="out"></div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let orders=new Map(),scan=new Map(),full=new Map(),raw=[],hdr=[];
+const norm=s=>String(s==null?'':s).trim().toUpperCase();
+const key=s=>norm(s).slice(0,15); // 29-digit or 15-digit IT69 both reduce to the first 15 characters
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+$('f').onchange=async e=>{
+ const file=e.target.files[0];if(!file)return;
+ try{const wb=XLSX.read(await file.arrayBuffer(),{type:'array'});
+  const ws=wb.Sheets[wb.SheetNames[0]];raw=XLSX.utils.sheet_to_json(ws,{defval:''});
+  if(!raw.length)throw new Error('empty');hdr=Object.keys(raw[0]);
+  const opts=(re,none)=>(none?'<option value="">(none - count each row as 1)</option>':'')+hdr.map(h=>`<option ${re&&re.test(h)?'selected':''}>${esc(h)}</option>`).join('');
+  $('cO').innerHTML=opts(/order/i);$('cS').innerHTML=opts(/it69|sku|barcode|item/i);
+  $('cQ').innerHTML=opts(/qty|quant/i,true);
+  if(!/qty|quant/i.test(hdr.join('|')))$('cQ').value='';
+  $('map').style.display='flex';$('fi').textContent=file.name+' - '+raw.length+' rows';apply();
+ }catch(err){$('fi').textContent='Could not read file';}
+};
+$('ap').onclick=apply;
+function apply(){
+ const o=$('cO').value,s=$('cS').value,q=$('cQ').value;orders=new Map();
+ raw.forEach(r=>{const oid=String(r[o]).trim(),sku=key(r[s]);if(!oid||!sku)return;
+  const n=q?(parseFloat(r[q])||0):1;if(n<=0)return;
+  if(!orders.has(oid))orders.set(oid,new Map());const m=orders.get(oid);m.set(sku,(m.get(sku)||0)+n);});
+ $('mi').textContent=orders.size+' orders loaded from pendency.';
+}
+
+function addScan(){const w=norm($('sc').value),v=w.slice(0,15);if(!v)return;full.set(v,w);scan.set(v,(scan.get(v)||0)+1);$('sc').value='';drawScan();$('sc').focus();}
+$('sc').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();addScan();}};
+$('add').onclick=addScan;
+$('clr').onclick=()=>{scan.clear();drawScan();$('out').innerHTML='';$('sc').focus();};
+function chg(k,d){const n=(scan.get(k)||0)+d;n<=0?scan.delete(k):scan.set(k,n);drawScan();}
+function drawScan(){
+ $('st').innerHTML=scan.size?'<tr><th>IT69 / SKU</th><th>Scanned qty</th><th></th></tr>'+[...scan].map(([k,v])=>
+ `<tr><td>${esc(full.get(k)||k)}</td><td>${v}</td><td><button class="s" data-k="${esc(k)}" data-d="-1">-</button> <button class="s" data-k="${esc(k)}" data-d="1">+</button> <button class="s" data-k="${esc(k)}" data-d="-999">Remove</button></td></tr>`).join('')
+ :'<tr><td class="mut">Nothing scanned yet</td></tr>';
+}
+$('st').onclick=e=>{const b=e.target.closest('button');if(b)chg(b.dataset.k,+b.dataset.d);};
+drawScan();
+
+$('find').onclick=()=>{
+ if(!orders.size){$('out').innerHTML='<div class="card"><span class="tag er">Upload the pendency file first</span></div>';return;}
+ if(!scan.size){$('out').innerHTML='<div class="card"><span class="tag er">Scan at least one IT69</span></div>';return;}
+ const comp=[],part=[],bad=[];
+ orders.forEach((items,oid)=>{
+  let hit=false;scan.forEach((_,k)=>{if(items.has(k))hit=true;});if(!hit)return;
+  const rows=[];let excess=false,short=false;
+  new Set([...items.keys(),...scan.keys()]).forEach(k=>{
+   const need=items.get(k)||0,got=scan.get(k)||0;
+   if(got>need)excess=true;if(got<need)short=true;
+   rows.push({k,need,got,st:got===need?'Match':got>need?(need?'Extra '+(got-need):'Not in order'):'Missing '+(need-got)});
+  });
+  const need=[...items.values()].reduce((a,b)=>a+b,0);
+  const m=[...scan].reduce((a,[k,v])=>a+Math.min(v,items.get(k)||0),0);
+  const o={oid,rows,need,m};
+  if(!excess&&!short)comp.push(o);else if(!excess)part.push(o);else bad.push(o);
+ });
+ part.sort((a,b)=>b.m/b.need-a.m/a.need);bad.sort((a,b)=>b.m-a.m);
+ const miss=[...scan.keys()].filter(k=>![...orders.values()].some(i=>i.has(k)));
+ const card=(o,cls,tag,tc)=>`<div class="res ${cls}"><div class="row"><span class="oid">${esc(o.oid)}</span><span class="tag ${tc}">${tag}</span>
+ <span class="mut">${o.m} of ${o.need} units in order</span></div><div class="sc"><table><tr><th>IT69 / SKU</th><th>Order qty</th><th>Scanned</th><th>Status</th></tr>
+ ${o.rows.map(r=>`<tr><td>${esc(r.k)}</td><td>${r.need}</td><td>${r.got}</td><td>${r.st}</td></tr>`).join('')}</table></div></div>`;
+ let h='';
+ h+=`<div class="card"><h2>Complete match (${comp.length})</h2><div class="mut" style="margin-bottom:8px">Every SKU and qty in the order equals what was scanned - none less, none more.</div>`+(comp.map(o=>card(o,'c','COMPLETE','ok')).join('')||'<span class="mut">No complete match found.</span>')+'</div>';
+ h+=`<div class="card"><h2>Partial match (${part.length})</h2><div class="mut" style="margin-bottom:8px">Scanned items all belong to the order, but the order needs more.</div>`+(part.map(o=>card(o,'','PARTIAL','wa')).join('')||'<span class="mut">None.</span>')+'</div>';
+ if(bad.length)h+=`<div class="card"><h2>Not valid - scanned more than order needs (${bad.length})</h2>`+bad.slice(0,20).map(o=>card(o,'','EXCESS SCANNED','er')).join('')+(bad.length>20?'<div class="mut">Showing top 20.</div>':'')+'</div>';
+ if(miss.length)h+=`<div class="card"><span class="tag er">Not found in any order</span> ${miss.map(esc).join(', ')}</div>`;
+ $('out').innerHTML=h;$('out').scrollIntoView({behavior:'smooth'});
+};
+</script></body></html>
